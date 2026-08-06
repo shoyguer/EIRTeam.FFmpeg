@@ -163,7 +163,6 @@ void FFmpegVideoStreamPlayback::update_internal(double p_delta) {
 	}
 
 	if (out_of_sync) {
-		print_line(vformat("Video too far out of sync (%.2f), seeking to %.2f", peek_frame->get_time(), playback_position));
 		seek_into_sync();
 	}
 
@@ -433,7 +432,7 @@ void YUVGPUConverter::_ensure_pipeline() {
 	shader_file.instantiate();
 	Error err = shader_file->parse_versions_from_text(yuv_to_rgb_shader_glsl);
 	if (err != OK) {
-		print_line("Something catastrophic happened, call eirexe");
+		ERR_PRINT("Failed to parse YUV to RGB compute shader");
 	}
 	Vector<RD::ShaderStageSPIRVData> shader_spirv = shader_file->get_spirv_stages();
 

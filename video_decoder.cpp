@@ -135,7 +135,7 @@ void VideoDecoder::prepare_decoding() {
 			if (!fallback_name.is_empty()) {
 				forced_video_codec = avcodec_find_decoder_by_name(fallback_name.utf8().get_data());
 				if (forced_video_codec != nullptr) {
-					print_line(vformat("No default decoder for '%s', retrying with '%s'.",
+					WARN_PRINT(vformat("No default decoder for '%s', retrying with '%s'.",
 							avcodec_get_name(unsupported_id), fallback_name));
 					avformat_close_input(&format_context);
 					prepare_decoding();
@@ -214,8 +214,6 @@ Error VideoDecoder::recreate_codec_context() {
 
 	int open_codec_result = avcodec_open2(video_codec_context, decoder, nullptr);
 	ERR_FAIL_COND_V_MSG(open_codec_result < 0, FAILED, vformat("Error trying to open %s codec: %s", decoder->name, ffmpeg_get_error_message(open_codec_result)));
-
-	print_line("Succesfully initialized video decoder:", decoder->long_name);
 
 	ERR_FAIL_COND_V_MSG(video_codec_context == nullptr, ERR_CANT_CREATE, vformat("Error creating video codec context: Exhausted all available decoders for codec %s", avcodec_get_name(codec_params.codec_id)));
 
@@ -344,7 +342,7 @@ void VideoDecoder::_decode_next_frame(AVPacket *p_packet, AVFrame *p_receive_fra
 		decoder_state = DecoderState::READY;
 		OS::get_singleton()->delay_usec(1000);
 	} else {
-		print_line(vformat("Failed to read data into avcodec packet: %s", ffmpeg_get_error_message(read_frame_result)));
+		ERR_PRINT(vformat("Failed to read data into avcodec packet: %s", ffmpeg_get_error_message(read_frame_result)));
 	}
 }
 
@@ -365,7 +363,7 @@ int VideoDecoder::_send_packet(AVCodecContext *p_codec_context, AVFrame *p_recei
 			_read_decoded_audio_frames(p_receive_frame);
 		}
 	} else if (format_context->streams[p_packet->stream_index]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
-		print_line(vformat("Failed to send avcodec packet: %s", ffmpeg_get_error_message(send_packet_result)));
+		ERR_PRINT(vformat("Failed to send avcodec packet: %s", ffmpeg_get_error_message(send_packet_result)));
 	}
 
 	return send_packet_result;
@@ -380,7 +378,7 @@ void VideoDecoder::_read_decoded_frames(AVFrame *p_received_frame) {
 
 		if (receive_frame_result < 0) {
 			if (receive_frame_result != -EAGAIN && receive_frame_result != AVERROR_EOF) {
-				print_line(vformat("Failed to receive frame from avcodec: %s", ffmpeg_get_error_message(receive_frame_result)));
+				ERR_PRINT(vformat("Failed to receive frame from avcodec: %s", ffmpeg_get_error_message(receive_frame_result)));
 			}
 
 			break;
@@ -477,7 +475,7 @@ void VideoDecoder::_read_decoded_audio_frames(AVFrame *p_received_frame) {
 
 		if (receive_frame_result < 0) {
 			if (receive_frame_result != -EAGAIN && receive_frame_result != AVERROR_EOF) {
-				print_line(vformat("Failed to receive frame from avcodec: %s", ffmpeg_get_error_message(receive_frame_result)));
+				ERR_PRINT(vformat("Failed to receive frame from avcodec: %s", ffmpeg_get_error_message(receive_frame_result)));
 			}
 
 			break;
@@ -562,7 +560,7 @@ Ref<FFmpegFrame> VideoDecoder::_ensure_frame_pixel_format(Ref<FFmpegFrame> p_fra
 		int get_buffer_result = av_frame_get_buffer(scaler_frame->get_frame(), 0);
 
 		if (get_buffer_result < 0) {
-			print_line("Failed to allocate SWS frame buffer:", ffmpeg_get_error_message(get_buffer_result));
+			ERR_PRINT(vformat("Failed to allocate SWS frame buffer: %s", ffmpeg_get_error_message(get_buffer_result)));
 			p_frame->do_return();
 			return Ref<FFmpegFrame>();
 		}
@@ -577,7 +575,7 @@ Ref<FFmpegFrame> VideoDecoder::_ensure_frame_pixel_format(Ref<FFmpegFrame> p_fra
 	p_frame->do_return();
 
 	if (scaler_result < 0) {
-		print_line("Failed to scale frame:", ffmpeg_get_error_message(scaler_result));
+		ERR_PRINT(vformat("Failed to scale frame: %s", ffmpeg_get_error_message(scaler_result)));
 		return Ref<FFmpegFrame>();
 	}
 
@@ -631,7 +629,7 @@ AVFrame *VideoDecoder::_ensure_frame_audio_format(AVFrame *p_frame, AVSampleForm
 			0, nullptr);
 
 	if (obtain_swr_ctx_result < 0) {
-		print_line("Failed to obtain SWR context");
+		ERR_PRINT("Failed to obtain SWR context");
 		return nullptr;
 	}
 	AVFrame *out_frame;
@@ -645,7 +643,7 @@ AVFrame *VideoDecoder::_ensure_frame_audio_format(AVFrame *p_frame, AVSampleForm
 	int get_buffer_result = av_frame_get_buffer(out_frame, 0);
 
 	if (get_buffer_result < 0) {
-		print_line("Failed to allocate SWR frame buffer:", ffmpeg_get_error_message(get_buffer_result));
+		ERR_PRINT(vformat("Failed to allocate SWR frame buffer: %s", ffmpeg_get_error_message(get_buffer_result)));
 		av_frame_unref(out_frame);
 		return nullptr;
 	}
@@ -653,7 +651,7 @@ AVFrame *VideoDecoder::_ensure_frame_audio_format(AVFrame *p_frame, AVSampleForm
 	int converter_result = swr_convert_frame(swr_context, out_frame, p_frame);
 
 	if (converter_result < 0) {
-		print_line("Failed to convert audio frame:", ffmpeg_get_error_message(converter_result));
+		ERR_PRINT(vformat("Failed to convert audio frame: %s", ffmpeg_get_error_message(converter_result)));
 		av_frame_unref(out_frame);
 		return nullptr;
 	}

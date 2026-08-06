@@ -43,38 +43,10 @@
 
 Ref<VideoStreamFFMpegLoader> ffmpeg_loader;
 
-static void print_codecs() {
-	const AVCodecDescriptor *desc = NULL;
-	char msg[512] = { 0 };
-	print_line("Supported video codecs:");
-	while ((desc = avcodec_descriptor_next(desc))) {
-		const AVCodec *codec = NULL;
-		void *i = NULL;
-		bool found = false;
-		while ((codec = av_codec_iterate(&i))) {
-			if (codec->id == desc->id && av_codec_is_decoder(codec)) {
-				if (!found && (avcodec_find_decoder(desc->id) || avcodec_find_encoder(desc->id))) {
-					snprintf(msg, sizeof(msg) - 1, "\t%s%s%s",
-							avcodec_find_decoder(desc->id) ? "decode " : "",
-							avcodec_find_encoder(desc->id) ? "encode " : "",
-							desc->name);
-					found = true;
-					print_line(msg);
-				}
-				if (strcmp(codec->name, desc->name) != 0) {
-					snprintf(msg, sizeof(msg) - 1, "\t  codec: %s", codec->name);
-					print_line(msg);
-				}
-			}
-		}
-	}
-}
-
 void initialize_ffmpeg_module(ModuleInitializationLevel p_level) {
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
 		return;
 	}
-	print_codecs();
 
 #if defined(ENABLE_STREAM_INFO) && !defined(GDEXTENSION)
 	GDREGISTER_CLASS(FFmpegStreamInfo);
