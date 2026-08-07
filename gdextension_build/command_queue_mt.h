@@ -35,8 +35,6 @@
 
 // Headers for building as GDExtension plug-in.
 #include "gdextension_build/sync_compat.h"
-#include <godot_cpp/classes/mutex.hpp>
-#include <godot_cpp/classes/semaphore.hpp>
 #include <godot_cpp/godot.hpp>
 #include <godot_cpp/templates/local_vector.hpp>
 

@@ -17,6 +17,13 @@ import methods
 
 time_at_start = time.time()
 
+# Default Godot API version is 4.7 from godot cpp master. Override with api_version.
+if "api_version" not in ARGUMENTS:
+	ARGUMENTS["api_version"] = "4.7"
+
+# Read ffmpeg_path before godot cpp SConstruct drops unknown CLI args.
+ffmpeg_path_arg = ARGUMENTS.get("ffmpeg_path", "")
+
 env = SConscript("./godot-cpp/SConstruct")
 env.__class__.disable_warnings = methods.disable_warnings
 env.__class__.Run = methods.Run
@@ -57,7 +64,7 @@ else:
 
 opts = Variables([], ARGUMENTS)
 opts.Add(BoolVariable("verbose", "Enable verbose output for the compilation", False))
-opts.Add(("ffmpeg_path", "Path to FFmpeg", ""))
+opts.Add(("ffmpeg_path", "Path to FFmpeg", ffmpeg_path_arg))
 
 opts.Update(env)
 

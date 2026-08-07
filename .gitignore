@@ -382,4 +382,8 @@ $RECYCLE.BIN/
 *.msp
 *.lnk
 /ffmpeg-master-latest-linux64-lgpl-godot
+/ffmpeg-master-latest-win64-lgpl-godot
 /gdextension_build/scons-cache
+/test_project/.godot/
+/test_project/videos/*.mp4
+/test_project/addons/ffmpeg/win64/

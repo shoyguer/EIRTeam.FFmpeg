@@ -105,6 +105,7 @@ void FFmpegVideoStreamPlayback::seek_into_sync() {
 	decoder->return_frames(decoded_frames);
 	available_frames.clear();
 	available_audio_frames.clear();
+	audio_frame_mix_offset = 0;
 }
 
 double FFmpegVideoStreamPlayback::get_current_frame_time() {
@@ -127,7 +128,9 @@ bool FFmpegVideoStreamPlayback::check_next_audio_frame_valid(Ref<DecodedAudioFra
 	if (looping && Math::abs((p_decoded_frame->get_time() - decoder->get_duration()) - playback_position) < LENIENCE_BEFORE_SEEK)
 		return true;
 
-	return p_decoded_frame->get_time() <= playback_position && Math::abs(p_decoded_frame->get_time() - playback_position) < LENIENCE_BEFORE_SEEK;
+	// Mix audio ahead of the playhead to keep the Godot resampler primed.
+	return p_decoded_frame->get_time() <= playback_position + AUDIO_BUFFER_LEAD_MS &&
+			p_decoded_frame->get_time() >= playback_position - LENIENCE_BEFORE_SEEK;
 }
 
 const char *const upd_str = "update_internal";
@@ -202,16 +205,25 @@ void FFmpegVideoStreamPlayback::update_internal(double p_delta) {
 			ERR_FAIL_COND(!u_plane.is_valid());
 			ERR_FAIL_COND(!v_plane.is_valid());
 
+			if (!yuv_converter.is_valid()) {
+				yuv_converter.instantiate();
+				yuv_converter->set_frame_size(Vector2i(y_plane->get_width(), y_plane->get_height()));
+				yuv_texture = yuv_converter->get_output_texture();
+			}
+
+			yuv_converter->set_color_params(last_frame->get_color_space(), last_frame->get_color_range());
 			yuv_converter->set_plane_image(0, y_plane);
 			yuv_converter->set_plane_image(1, u_plane);
 			yuv_converter->set_plane_image(2, v_plane);
 			yuv_converter->set_plane_image(3, a_plane);
 			yuv_converter->convert();
 			// RGBA texture handling
-		} else if (texture.is_valid()) {
-			if (texture->get_size() != last_frame_image->get_size() || texture->get_format() != last_frame_image->get_format()) {
+		} else if (last_frame_image.is_valid()) {
+			if (!texture.is_valid()) {
+				texture = ImageTexture::create_from_image(last_frame_image);
+			} else if (texture->get_size() != last_frame_image->get_size() || texture->get_format() != last_frame_image->get_format()) {
 				ZoneNamedN(__img_upate_slow, "Image update slow", true);
-				texture->set_image(last_frame_image); // should never happen, but life has many doors ed-boy...
+				texture->set_image(last_frame_image);
 			} else {
 				ZoneNamedN(__img_upate_fast, "Image update fast", true);
 				texture->update(last_frame_image);
@@ -226,42 +238,52 @@ void FFmpegVideoStreamPlayback::update_internal(double p_delta) {
 		}
 	}
 
-	Ref<DecodedAudioFrame> peek_audio_frame;
-	if (available_audio_frames.size() > 0) {
-		peek_audio_frame = available_audio_frames.front()->get();
-	}
-
-	bool audio_out_of_sync = false;
-
-	if (peek_audio_frame.is_valid()) {
-		audio_out_of_sync = Math::abs(playback_position - peek_audio_frame->get_time()) > LENIENCE_BEFORE_SEEK;
-
-		if (looping) {
-			out_of_sync &= Math::abs(playback_position - decoder->get_duration() - peek_audio_frame->get_time()) > LENIENCE_BEFORE_SEEK &&
-					Math::abs(playback_position + decoder->get_duration() - peek_audio_frame->get_time()) > LENIENCE_BEFORE_SEEK;
-		}
-	}
-
-	if (audio_out_of_sync) {
-		// TODO: seek audio stream individually if it desyncs
+	for (Ref<DecodedAudioFrame> frame : decoder->get_decoded_audio_frames()) {
+		available_audio_frames.push_back(frame);
 	}
 
 	List<Ref<DecodedAudioFrame>>::Element *next_audio_frame = available_audio_frames.front();
-	while (next_audio_frame && check_next_audio_frame_valid(next_audio_frame->get())) {
-		ZoneNamedN(__audio_mix, "Audio mix", true);
+	while (next_audio_frame) {
 		Ref<DecodedAudioFrame> audio_frame = next_audio_frame->get();
-		int sample_count = audio_frame->get_sample_data().size() / decoder->get_audio_channel_count();
+		if (check_next_audio_frame_valid(audio_frame)) {
+			ZoneNamedN(__audio_mix, "Audio mix", true);
+			int channels = decoder->get_audio_channel_count();
+			ERR_FAIL_COND(channels <= 0);
+			PackedFloat32Array sample_data = audio_frame->get_sample_data();
+			int sample_count = sample_data.size() / channels;
+			int remaining = sample_count - audio_frame_mix_offset;
+			if (remaining <= 0) {
+				audio_frame_mix_offset = 0;
+				next_audio_frame = next_audio_frame->next();
+				available_audio_frames.pop_front();
+				continue;
+			}
 #ifdef GDEXTENSION
-		mix_audio(sample_count, audio_frame->get_sample_data(), 0);
+			// Offset indexes floats in the sample array. Do not use a frame count.
+			int mixed = mix_audio(remaining, sample_data, audio_frame_mix_offset * channels);
 #else
-		mix_callback(mix_udata, audio_frame->get_sample_data().ptr(), sample_count);
+			int mixed = mix_callback(mix_udata, sample_data.ptr() + audio_frame_mix_offset * channels, remaining);
 #endif
-		next_audio_frame = next_audio_frame->next();
-		available_audio_frames.pop_front();
-	}
-	if (available_audio_frames.size() == 0) {
-		for (Ref<DecodedAudioFrame> frame : decoder->get_decoded_audio_frames()) {
-			available_audio_frames.push_back(frame);
+			if (mixed < 0) {
+				break;
+			}
+			audio_frame_mix_offset += mixed;
+			if (audio_frame_mix_offset >= sample_count) {
+				audio_frame_mix_offset = 0;
+				next_audio_frame = next_audio_frame->next();
+				available_audio_frames.pop_front();
+			} else {
+				// Godot resampler is full. Finish this frame on a later update.
+				break;
+			}
+		} else if (audio_frame->get_time() < playback_position - LENIENCE_BEFORE_SEEK) {
+			// Drop frames far behind the playhead. Old frames block newer audio.
+			audio_frame_mix_offset = 0;
+			next_audio_frame = next_audio_frame->next();
+			available_audio_frames.pop_front();
+		} else {
+			// Future frame. Wait for playback to catch up.
+			break;
 		}
 	}
 
@@ -314,6 +336,7 @@ void FFmpegVideoStreamPlayback::play_internal() {
 	}
 	clear();
 	playback_position = 0;
+	decoder->ensure_thread_started();
 	decoder->seek(0, true);
 	just_seeked = true;
 	playing = true;
@@ -323,6 +346,7 @@ void FFmpegVideoStreamPlayback::stop_internal() {
 	if (playing) {
 		clear();
 		playback_position = 0.0f;
+		decoder->ensure_thread_started();
 		decoder->seek(playback_position, true);
 		just_seeked = true;
 		texture.unref();
@@ -334,10 +358,12 @@ void FFmpegVideoStreamPlayback::stop_internal() {
 }
 
 void FFmpegVideoStreamPlayback::seek_internal(double p_time) {
+	decoder->ensure_thread_started();
 	decoder->seek(p_time * 1000.0f);
 	just_seeked = true;
 	available_frames.clear();
 	available_audio_frames.clear();
+	audio_frame_mix_offset = 0;
 	playback_position = p_time * 1000.0f;
 }
 
@@ -376,6 +402,7 @@ void FFmpegVideoStreamPlayback::clear() {
 	last_frame_texture.unref();
 	available_frames.clear();
 	available_audio_frames.clear();
+	audio_frame_mix_offset = 0;
 	frames_processed = 0;
 	playing = false;
 }
@@ -454,14 +481,19 @@ Error YUVGPUConverter::_ensure_plane_textures() {
 			if (static_cast<int>(format.width) == desired_frame_width && static_cast<int>(format.height) == desired_frame_height) {
 				continue;
 			}
-			continue;
 		}
 
-		// Texture didn't exist or was invalid, re-create it
+		// Plane texture missing or wrong size. Recreate the plane texture.
+
+		if (yuv_planes_uniform_sets[i].is_valid()) {
+			FREE_RD_RID(yuv_planes_uniform_sets[i]);
+			yuv_planes_uniform_sets[i] = RID();
+		}
 
 		// free existing texture if needed
 		if (yuv_plane_textures[i].is_valid()) {
 			FREE_RD_RID(yuv_plane_textures[i]);
+			yuv_plane_textures[i] = RID();
 		}
 
 		RDTextureFormatC new_format;
@@ -483,11 +515,6 @@ Error YUVGPUConverter::_ensure_plane_textures() {
 		RDTextureViewC texture_view;
 #endif
 		yuv_plane_textures[i] = rd->texture_create(new_format_c, texture_view);
-
-		if (yuv_planes_uniform_sets[i].is_valid()) {
-			FREE_RD_RID(yuv_planes_uniform_sets[i]);
-		}
-
 		yuv_planes_uniform_sets[i] = _create_uniform_set(yuv_plane_textures[i], i);
 	}
 
@@ -598,6 +625,11 @@ void YUVGPUConverter::set_frame_size(const Vector2i &p_frame_size) {
 	yuv_plane_images[2].unref();
 }
 
+void YUVGPUConverter::set_color_params(uint32_t p_color_space, uint32_t p_color_range) {
+	push_constant.color_space = p_color_space;
+	push_constant.color_range = p_color_range;
+}
+
 void YUVGPUConverter::convert() {
 	RenderingServer::get_singleton()->call_on_render_thread(callable_mp(this, &YUVGPUConverter::_convert_internal));
 }
@@ -646,4 +678,8 @@ void YUVGPUConverter::clear_output_texture() {
 
 YUVGPUConverter::YUVGPUConverter() {
 	out_texture.instantiate();
+	push_constant.use_alpha = 0;
+	push_constant.color_space = DecodedFrame::COLOR_SPACE_BT709;
+	push_constant.color_range = DecodedFrame::COLOR_RANGE_LIMITED;
+	push_constant.padding = 0;
 }

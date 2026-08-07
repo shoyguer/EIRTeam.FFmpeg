@@ -66,7 +66,11 @@ class YUVGPUConverter : public RefCounted {
 
 	struct PushConstant {
 		uint32_t use_alpha;
-		uint8_t padding[11];
+		// 0 means BT601. 1 means BT709. 2 means BT2020.
+		uint32_t color_space;
+		// 0 means limited TV range. 1 means full PC range.
+		uint32_t color_range;
+		uint32_t padding = 0;
 	} push_constant;
 
 private:
@@ -82,6 +86,7 @@ public:
 	void set_plane_image(int p_plane_idx, Ref<Image> p_image);
 	Vector2i get_frame_size() const;
 	void set_frame_size(const Vector2i &p_frame_size);
+	void set_color_params(uint32_t p_color_space, uint32_t p_color_range);
 	void convert();
 	Ref<Texture2D> get_output_texture() const;
 	void clear_output_texture();
@@ -97,11 +102,16 @@ class FFmpegVideoStreamPlayback : public VideoStreamPlayback {
 	GDCLASS(FFmpegVideoStreamPlayback, VideoStreamPlayback);
 
 	const int LENIENCE_BEFORE_SEEK = 2500;
+	// Lead buffer for the Godot VideoStreamPlayer resampler. Default buffering_msec is 500.
+	// Mix ahead of the playhead. Mixing only behind causes underruns and first play crackle.
+	const double AUDIO_BUFFER_LEAD_MS = 500.0;
 	double playback_position = 0.0f;
 
 	Ref<VideoDecoder> decoder;
 	List<Ref<DecodedFrame>> available_frames;
 	List<Ref<DecodedAudioFrame>> available_audio_frames;
+	// Mix offset inside the front audio frame. Count frames, not float samples.
+	int audio_frame_mix_offset = 0;
 	Ref<DecodedFrame> last_frame;
 #ifndef FFMPEG_MT_GPU_UPLOAD
 	Ref<ImageTexture> last_frame_texture;

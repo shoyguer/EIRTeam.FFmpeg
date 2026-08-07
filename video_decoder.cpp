@@ -45,6 +45,7 @@
 extern "C" {
 #include "libavformat/avformat.h"
 #include "libavformat/avio.h"
+#include "libavutil/pixfmt.h"
 }
 
 const int MAX_PENDING_FRAMES = 3;
@@ -71,6 +72,27 @@ bool is_hardware_pixel_format(AVPixelFormat p_fmt) {
 		}
 	}
 	return false;
+}
+
+static void decoded_frame_color_from_av_frame(AVFrame *p_frame, DecodedFrame::ColorSpace &r_space, DecodedFrame::ColorRange &r_range) {
+	switch (p_frame->colorspace) {
+		case AVCOL_SPC_BT709: {
+			r_space = DecodedFrame::COLOR_SPACE_BT709;
+		} break;
+		case AVCOL_SPC_BT2020_NCL:
+		case AVCOL_SPC_BT2020_CL: {
+			r_space = DecodedFrame::COLOR_SPACE_BT2020;
+		} break;
+		case AVCOL_SPC_UNSPECIFIED: {
+			// Unspecified HD color space defaults to BT709.
+			r_space = p_frame->height >= 720 ? DecodedFrame::COLOR_SPACE_BT709 : DecodedFrame::COLOR_SPACE_BT601;
+		} break;
+		default: {
+			r_space = DecodedFrame::COLOR_SPACE_BT601;
+		} break;
+	}
+
+	r_range = p_frame->color_range == AVCOL_RANGE_JPEG ? DecodedFrame::COLOR_RANGE_FULL : DecodedFrame::COLOR_RANGE_LIMITED;
 }
 
 int VideoDecoder::_read_packet_callback(void *p_opaque, uint8_t *p_buf, int p_buf_size) {
@@ -187,9 +209,15 @@ Error VideoDecoder::recreate_codec_context() {
 	AVCodecParameters codec_params = *video_stream->codecpar;
 	// YUV conversion needs rendering device
 	bool has_rendering_device = RenderingServer::get_singleton()->get_rendering_device() != nullptr;
-	bool is_yuv_pixel_fmt = codec_params.format == AVPixelFormat::AV_PIX_FMT_YUV420P || codec_params.format == AVPixelFormat::AV_PIX_FMT_YUVA420P;
+	AVPixelFormat codec_pix_fmt = (AVPixelFormat)codec_params.format;
+	// Compressed codecs often report AV_PIX_FMT_NONE in codecpar.
+	// Those codecs usually decode to YUV420P.
+	if (codec_pix_fmt == AV_PIX_FMT_NONE) {
+		codec_pix_fmt = AV_PIX_FMT_YUV420P;
+	}
+	bool is_yuv_pixel_fmt = codec_pix_fmt == AVPixelFormat::AV_PIX_FMT_YUV420P || codec_pix_fmt == AVPixelFormat::AV_PIX_FMT_YUVA420P;
 	if (is_yuv_pixel_fmt && has_rendering_device) {
-		frame_format = codec_params.format == AVPixelFormat::AV_PIX_FMT_YUV420P ? FFmpegFrameFormat::YUV420P : FFmpegFrameFormat::YUVA420P;
+		frame_format = codec_pix_fmt == AVPixelFormat::AV_PIX_FMT_YUVA420P ? FFmpegFrameFormat::YUVA420P : FFmpegFrameFormat::YUV420P;
 	} else {
 		frame_format = FFmpegFrameFormat::RGBA8;
 	}
@@ -249,6 +277,11 @@ void VideoDecoder::_seek_command(double p_target_timestamp) {
 	// due to being in the same file
 	if (has_audio) {
 		avcodec_flush_buffers(audio_codec_context);
+		// Clear residual converter state. Keeps the first frames after seek clean.
+		if (swr_context != nullptr) {
+			swr_free(&swr_context);
+			swr_context = nullptr;
+		}
 	}
 	skip_output_until_time = p_target_timestamp;
 	decoder_state = DecoderState::READY;
@@ -401,9 +434,19 @@ void VideoDecoder::_read_decoded_frames(AVFrame *p_received_frame) {
 
 		last_decoded_frame_time.set(frame_time);
 
-		if (frame_format == FFmpegFrameFormat::YUV420P || frame_format == FFmpegFrameFormat::YUVA420P) {
-			// Special path for YUV images
+		DecodedFrame::ColorSpace color_space;
+		DecodedFrame::ColorRange color_range;
+		decoded_frame_color_from_av_frame(frame->get_frame(), color_space, color_range);
+
+		const AVPixelFormat decoded_pix_fmt = (AVPixelFormat)frame->get_frame()->format;
+		const bool has_rendering_device = RenderingServer::get_singleton()->get_rendering_device() != nullptr;
+		const bool decoded_is_yuv = decoded_pix_fmt == AVPixelFormat::AV_PIX_FMT_YUV420P || decoded_pix_fmt == AVPixelFormat::AV_PIX_FMT_YUVA420P;
+
+		if (decoded_is_yuv && has_rendering_device) {
+			frame_format = decoded_pix_fmt == AVPixelFormat::AV_PIX_FMT_YUVA420P ? FFmpegFrameFormat::YUVA420P : FFmpegFrameFormat::YUV420P;
 			Ref<DecodedFrame> yuv_frame = _unwrap_yuv_frame(frame_time, frame, frame_format);
+			yuv_frame->set_color_space(color_space);
+			yuv_frame->set_color_range(color_range);
 			decoded_frames_mutex->lock();
 			if (!skip_current_outputs.is_set()) {
 				decoded_frames.push_back(yuv_frame);
@@ -411,6 +454,8 @@ void VideoDecoder::_read_decoded_frames(AVFrame *p_received_frame) {
 			decoded_frames_mutex->unlock();
 			continue;
 		}
+
+		frame_format = FFmpegFrameFormat::RGBA8;
 
 		// Note: this is the pixel format that the video texture expects internally
 		frame = _ensure_frame_pixel_format(frame, AVPixelFormat::AV_PIX_FMT_RGBA);
@@ -712,6 +757,13 @@ void VideoDecoder::start_decoding() {
 	}
 
 	thread = memnew(std::thread(_thread_func, this));
+}
+
+void VideoDecoder::ensure_thread_started() {
+	if (thread != nullptr || decoder_state == DecoderState::FAULTED) {
+		return;
+	}
+	start_decoding();
 }
 
 void VideoDecoder::return_frames(Vector<Ref<DecodedFrame>> p_frames) {

@@ -40,11 +40,10 @@
 #include "gdextension_build/command_queue_mt.h"
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/image_texture.hpp>
-#include <godot_cpp/classes/mutex.hpp>
 #include <godot_cpp/classes/os.hpp>
-#include <godot_cpp/core/mutex_lock.hpp>
 #include <godot_cpp/godot.hpp>
 #include <godot_cpp/templates/list.hpp>
+#include <godot_cpp/templates/safe_refcount.hpp>
 
 using namespace godot;
 
@@ -75,11 +74,25 @@ enum FFmpegFrameFormat {
 };
 
 class DecodedFrame : public RefCounted {
+public:
+	enum ColorSpace {
+		COLOR_SPACE_BT601 = 0,
+		COLOR_SPACE_BT709 = 1,
+		COLOR_SPACE_BT2020 = 2,
+	};
+	enum ColorRange {
+		COLOR_RANGE_LIMITED = 0,
+		COLOR_RANGE_FULL = 1,
+	};
+
+private:
 	double time;
 	Ref<ImageTexture> texture;
 	Ref<Image> image;
 	Ref<Image> yuv_images[4];
 	FFmpegFrameFormat format;
+	ColorSpace color_space = COLOR_SPACE_BT709;
+	ColorRange color_range = COLOR_RANGE_LIMITED;
 
 public:
 	Ref<ImageTexture> get_texture() const;
@@ -97,6 +110,11 @@ public:
 
 	FFmpegFrameFormat get_format() const { return format; }
 	void set_format(const FFmpegFrameFormat &p_format) { format = p_format; }
+
+	ColorSpace get_color_space() const { return color_space; }
+	void set_color_space(ColorSpace p_color_space) { color_space = p_color_space; }
+	ColorRange get_color_range() const { return color_range; }
+	void set_color_range(ColorRange p_color_range) { color_range = p_color_range; }
 };
 
 class DecodedAudioFrame : public RefCounted {
@@ -200,6 +218,7 @@ public:
 	};
 	void seek(double p_time, bool p_wait = false);
 	void start_decoding();
+	void ensure_thread_started();
 	Vector<AvailableDecoderInfo> get_available_video_decoders(const AVInputFormat *p_format, AVCodecID p_codec_id, BitField<HardwareVideoDecoder> p_target_decoders);
 	void return_frames(Vector<Ref<DecodedFrame>> p_frames);
 	void return_frame(Ref<DecodedFrame> p_frame);

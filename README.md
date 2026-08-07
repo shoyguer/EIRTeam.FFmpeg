@@ -3,19 +3,33 @@
 
 Note: The version of FFmpeg shipped with EIRTeam.FFmpeg allows loading of videos using the patent-encumbered h264 codec, check with your local laws to see if software patents are recognized in your country.
 
-GDExtension Video Decoder library for [Godot Engine](https://godotengine.org) >4.1,
+GDExtension Video Decoder library for [Godot Engine](https://godotengine.org) 4.7+,
 using the [FFmpeg](https://ffmpeg.org) library.
 
 # Building
 
+Requires **Godot 4.7+**. The GDExtension is built against the Godot 4.7 API via godot-cpp.
+
 Currently building ffmpeg from source is supported on Linux and macOS hosts. And ffmpeg libraries for Android can be cross compiled on both hosts.
 Follow these steps:
-* run `git submodule update --init` to fetch ffmpeg-kit sources.
+* run `git submodule update --init --recursive` to fetch godot-cpp and ffmpeg-kit sources.
 * run `make bootstrap` to install building tools.
 * run `make gdextension PLATFORM=linux` for Linux.
 * run `make gdextension PLATFORM=macos` for macOS.
 * run `make gdextension PLATFORM=android` for Android with default arch `arm64-v8a`.
 * run `make gdextension PLATFORM=android TARGET_ARCH=arm-v7a` for Android with arch `arm-v7a`.
+
+## Windows (prebuilt FFmpeg)
+
+```powershell
+git submodule update --init --recursive
+# Download/extract ffmpeg-master-latest-win64-lgpl-godot from EIRTeam/FFmpeg-Builds
+cd gdextension_build
+scons platform=windows target=template_debug api_version=4.7 ffmpeg_path="../ffmpeg-master-latest-win64-lgpl-godot" debug_symbols=no
+scons platform=windows target=template_release api_version=4.7 ffmpeg_path="../ffmpeg-master-latest-win64-lgpl-godot" debug_symbols=no
+```
+
+Output is under `gdextension_build/build/addons/ffmpeg/`.
 
 # Documentation
 

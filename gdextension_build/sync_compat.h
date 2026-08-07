@@ -38,7 +38,8 @@
 #include <godot_cpp/classes/semaphore.hpp>
 
 namespace core_bind {
-using Mutex = godot::Mutex;
+// Alias ClassDB Mutex to CoreBind::Mutex. Godot 4.7 clashes with template Mutex otherwise.
+using Mutex = godot::CoreBind::Mutex;
 using Semaphore = godot::Semaphore;
 }; //namespace core_bind
 
